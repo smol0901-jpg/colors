@@ -75,7 +75,7 @@ const X0 = 40; // насыщение: при добавке 4 % эффект в�
 const K1 = 'cik-corr2', store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* */ } } };
 const P = store.get(K1 + '-p', {});
 const S = {
-  inst: P.inst || 'byk', metric: P.metric || '94', gtol: P.gtol || 5, gcorr: P.gcorr !== false, gAngle: P.gAngle || '60°', gk: P.gk || {}, stds: P.stds || [], sortMode: P.sort || 'best', scen: store.get(K1 + '-scen', { mode: 'var', plus: true, rows: [{ t: '', m: ['', '', ''], g: '' }] }), alias: P.alias || [], blend: { L: 60, a: 5, b: 8, gl: 70, kg: 500 }, riskK: P.riskK || 1.5, dirty: false, view: null, model: null, geo: 'SCI', mode: 'pair', bt: 'made', maxN: 3, profile: P.profile || 'mid', nonlin: P.nonlin !== false, learn: P.learn !== false,
+  inst: P.inst || 'byk', metric: P.metric || '94', gtol: P.gtol || 5, gcorr: P.gcorr !== false, gAngle: P.gAngle || '60°', gk: P.gk || {}, stds: P.stds || [], sortMode: P.sort || 'best', tgt: { on: false, pick: false, d: [0, 0, 0] }, keepView: false, scen: store.get(K1 + '-scen', { mode: 'var', plus: true, rows: [{ t: '', m: ['', '', ''], g: '' }] }), alias: P.alias || [], blend: { L: 60, a: 5, b: 8, gl: 70, kg: 500 }, riskK: P.riskK || 1.5, dirty: false, view: null, model: null, geo: 'SCI', mode: 'pair', bt: 'made', maxN: 3, profile: P.profile || 'mid', nonlin: P.nonlin !== false, learn: P.learn !== false,
   myName: P.myName || '', myNoise: P.myNoise || 0.15, tol: P.tol || 1.0, kL: 1, kC: 1, kH: 1,
   std: [[43.47, 21.65, 19.67], [43.47, 21.65, 19.67], [43.47, 21.65, 19.67]], smp: [[42.62, 20.02, 19.9], [42.62, 20.02, 19.9], [42.62, 20.02, 19.9]], del: [[1.3, 1.2, 1.8], [1.3, 1.2, 1.8], [1.3, 1.2, 1.8]],
   ill2: { on: false, std: [45.0, -8.4, 14.5], smp: [46.2, -7.0, 16.6] },
@@ -106,12 +106,13 @@ function problem() {
   const na = inst().angles, rows = [];
   for (let k = 0; k < na; k++) {
     const tgt = S.std[k], cur = S.mode === 'pair' ? S.smp[k] : S.std[k].map((v, i) => v + S.del[k][i]);
-    rows.push({ cur, tgt, w: na === 1 ? 1 : ANG[k].w, tag: na > 1 ? ANG[k].n : 'D65' });
+    rows.push(S.tgt.on ? { cur, std: tgt, tgt: tgt.map((v, i) => v + S.tgt.d[i]), w: na === 1 ? 1 : ANG[k].w, tag: na > 1 ? ANG[k].n : 'D65' } : { cur, tgt, w: na === 1 ? 1 : ANG[k].w, tag: na > 1 ? ANG[k].n : 'D65' });
   }
   if (S.ill2.on) rows.push({ cur: S.ill2.smp, tgt: S.ill2.std, w: 0.5, tag: 'A' });
   return rows;
 }
-const ddE = (r, c) => (S.metric === '94' ? de94(r.tgt, c) : S.metric === 'ab' ? de76(r.tgt, c) : de00(r.tgt[0], r.tgt[1], r.tgt[2], c[0], c[1], c[2], S.kL, S.kC, S.kH));
+const ddM = (t, c) => (S.metric === '94' ? de94(t, c) : S.metric === 'ab' ? de76(t, c) : de00(t[0], t[1], t[2], c[0], c[1], c[2], S.kL, S.kC, S.kH));
+const ddE = (r, c) => ddM(r.tgt, c), ddS = (r, c) => ddM(r.std || r.tgt, c);
 const wmean = (rows, f) => rows.reduce((a, r, k) => a + r.w * f(r, k), 0) / rows.reduce((a, r) => a + r.w, 0);
 function solve(rows, ids, lo, hi) {
   const cols = ids.map(sens), n = ids.length, d = [], A = cols.map(() => []);
@@ -131,10 +132,10 @@ function calc(opt = {}) {
     const y = solve(rows, sub, lo, hi), xs = y.map((v) => inv(v)).map((v, j) => Math.max(lo[j] ? inv(lo[j]) : 0, Math.min(40, v)));
     const ps = xs.map((x) => roundMass(x / 10, S.batchKg, S.resB)), xr = ps.map((p) => p * 10), used = sub.map((id, j) => ({ id, j, p: ps[j] })).filter((u) => Math.abs(u.p) > 1e-6);
     if (!used.length) return null;
-    const sid = used.map((u) => u.id), sx = used.map((u) => xr[u.j]), pred = predict(rows, sid, sx), sc = wmean(rows, (r, k) => ddE(r, pred[k])), mass = used.reduce((a, u) => a + Math.abs(u.p), 0);
+    const sid = used.map((u) => u.id), sx = used.map((u) => xr[u.j]), pred = predict(rows, sid, sx), sc = wmean(rows, (r, k) => ddE(r, pred[k])), scS = wmean(rows, (r, k) => ddS(r, pred[k])), mass = used.reduce((a, u) => a + Math.abs(u.p), 0);
     const cost = used.reduce((a, u) => a + ((S.batchKg * Math.abs(u.p)) / 100) * price(u.id), 0), lines = used.map((u) => ({ id: u.id, p: u.p }));
     const gp = G.on ? glossPred(G.g0, lines) : NaN, gpen = G.on ? Math.abs(gp - G.gt) / GS : 0;
-    return { lines, pred, sc, gp, gpen, mass, cost, score: sc + gpen + 0.01 * mass + 0.03 * used.length };
+    return { lines, pred, sc, scS, gp, gpen, mass, cost, score: sc + gpen + 0.01 * mass + 0.03 * used.length };
   };
   const cand = [];
   const combos = (() => { let c = 1; for (let i = 0; i < Math.min(S.maxN, ids.length); i++) c = (c * (ids.length - i)) / (i + 1); return c; })();
@@ -149,7 +150,7 @@ function calc(opt = {}) {
       if (!bestC) break; sel.push(bestId); cand.push(bestC);
     }
   }
-  const okc = (c) => c.sc <= S.tol && (!G.on || Math.abs(c.gp - G.gt) <= S.gtol);
+  const okc = (c) => c.scS <= S.tol && (!G.on || Math.abs(c.gp - G.gt) <= S.gtol);
   if (S.sortMode === 'cheap') cand.sort((a, b) => (okc(a) === okc(b) ? (okc(a) ? a.cost - b.cost : a.score - b.score) : okc(a) ? -1 : 1)); else cand.sort((a, b) => a.score - b.score);
   const seen = new Set(), vars = []; for (const c of cand) { const k = c.lines.map((l) => l.id).sort().join(); if (!seen.has(k)) { seen.add(k); vars.push(c); } if (vars.length === 4) break; }
   return { rows, before, vars, G };
@@ -221,8 +222,8 @@ function result(keep) {
   const out = $('#res'), I = inst();
   const raw = [...S.std.slice(0, I.angles), ...(S.mode === 'pair' ? S.smp.slice(0, I.angles) : S.del.slice(0, I.angles)), ...(S.ill2.on ? [S.ill2.std, S.ill2.smp] : [])].flat();
   if (raw.some((v) => !Number.isFinite(v)) || !(S.batchKg > 0)) { out.innerHTML = '<div class="warn">Заполните значения L*, a*, b* и размер замеса.</div>'; return; }
-  const { rows, before, vars } = calc(), r0 = rows[0];
-  if (S.view) S.view.auto = true;
+  const { rows, vars } = calc(), r0 = rows[0], before = wmean(rows, (r) => ddS(r, r.cur));
+  if (S.view) S.view.auto = !S.keepView; S.keepView = false;
   out._vars = vars; out._rows = rows; out._before = before; S.variant = Math.min(S.variant, Math.max(0, vars.length - 1));
   const best = vars[S.variant], bd = breakdown(r0.tgt, r0.cur);
   const G = glossTarget();
@@ -234,11 +235,13 @@ function result(keep) {
   const tx = (v, a, b, t) => (Math.abs(v) < 0.15 ? '' : `${v > 0 ? a : b} на ${nf(Math.abs(v), 1)}${t}`);
   const parts = [tx(bd.dL, 'светлее', 'темнее', ' ед. L*'), tx(bd.dC, 'насыщеннее', 'тусклее', ' ед. C*'), tx(bd.dH, 'оттенок смещён', 'оттенок смещён', ' ед. H*')].filter(Boolean);
   h += `<div class="bdw"><b>Чем образец отличается от эталона:</b> ${parts.length ? parts.join(', ') : 'различий нет'}.${S.ill2.on ? ` Под источником A: ΔE00 ${nf(ddE(rows[rows.length - 1], rows[rows.length - 1].cur))}.` : ''}</div>`;
+  h += hintBox(r0, rows) + readyBox(rows, before);
+  if (S.tgt.on) h += `<div class="note">Цель задана вручную: L ${nf(r0.tgt[0], 1)} · a ${nf(r0.tgt[1], 1)} · b ${nf(r0.tgt[2], 1)} (от эталона ΔL ${nf(S.tgt.d[0], 1)}, Δa ${nf(S.tgt.d[1], 1)}, Δb ${nf(S.tgt.d[2], 1)}). Расчёт ведётся к этой точке, зоны допуска остаются вокруг эталона. <button class="btn ghost" type="button" data-tclr="1">Цель = эталон</button></div>`;
   { const ge = pf(S.gl.std), gs = pf(S.gl.smp); if (Number.isFinite(ge) && Number.isFinite(gs) && Math.abs(ge - gs) > 5) h += `<div class="warn">Блеск образца и эталона отличается на ${nf(Math.abs(ge - gs), 1)} GU. При разном блеске цвет сравнивается неточно: сначала выровняйте блеск (режим отверждения, текстура).</div>`; }
   if (G.on && G.g0 < G.gt - S.gtol) h += `<div class="warn">Блеск образца ниже эталона на ${nf(G.gt - G.g0, 1)} GU. Добавкой блеск не поднять: используйте бленд с более глянцевой партией (раздел ниже), меняйте режим отверждения или состав.</div>`;
   if (before <= S.tol) h += `<div class="note ok">Цвет в допуске ΔE00 ≤ ${num(S.tol)}. Корректировка не нужна.</div>`;
   if (!best) h += '<div class="warn">Автоподбор с выбранными колорантами не нашёл добавку. Можно задать свои значения ниже или выбрать больше колорантов.</div>';
-  else h += `<div class="vars">${vars.map((v, i) => `<button type="button" class="vr ${i === S.variant ? 'on' : ''}" data-var="${i}"><b>Вариант ${i + 1} <i class="zd z-${zone(v.sc)}"></i></b><span>${v.lines.map((l) => shortName(l.id)).join(' + ')}</span><em>ΔE00 ${nf(v.sc)}${Number.isFinite(v.gp) ? ' · ' + nf(v.gp, 1) + ' GU' : ''} · ${nf(v.cost, 0)} ₽</em></button>`).join('')}</div>`;
+  else h += `<div class="vars">${vars.map((v, i) => `<button type="button" class="vr ${i === S.variant ? 'on' : ''}" data-var="${i}"><b>Вариант ${i + 1} <i class="zd z-${zone(v.scS)}"></i></b><span>${v.lines.map((l) => shortName(l.id)).join(' + ')}</span><em>ΔE00 ${nf(v.scS)}${Number.isFinite(v.gp) ? ' · ' + nf(v.gp, 1) + ' GU' : ''} · ${nf(v.cost, 0)} ₽</em></button>`).join('')}</div>`;
   h += `<h4 style="margin:14px 0 4px">Мой рецепт добавок: правьте значения, прогноз пересчитывается сразу</h4><div id="liveIn"></div><div id="liveOut"></div>`;
   out.innerHTML = h;
   renderLiveIn(); updateLive(); renderSteps(); renderProto(); relabel();
@@ -278,15 +281,15 @@ function recipeAfter(M) {
 function liveModel() {
   const rows = $('#res')._rows || problem(), lines = planLines(), ids = lines.map((l) => l.id), xs = lines.map((l) => l.p * 10);
   const pred = ids.length ? predict(rows, ids, xs) : rows.map((r) => r.cur.slice());
-  const sc = wmean(rows, (r, k) => ddE(r, pred[k])), total = lines.reduce((a, l) => a + Math.abs(l.p), 0), cost = lines.reduce((a, l) => a + ((S.batchKg * Math.abs(l.p)) / 100) * price(l.id), 0);
+  const sc = wmean(rows, (r, k) => ddS(r, pred[k])), scT = wmean(rows, (r, k) => ddE(r, pred[k])), total = lines.reduce((a, l) => a + Math.abs(l.p), 0), cost = lines.reduce((a, l) => a + ((S.batchKg * Math.abs(l.p)) / 100) * price(l.id), 0);
   const G = glossTarget(), gp = G.on ? glossPred(G.g0, lines) : NaN;
-  return { rows, lines, ids, xs, pred, sc, total, cost, G, gp };
+  return { rows, lines, ids, xs, pred, sc, scT, total, cost, G, gp };
 }
 function updateLive() {
   const out = $('#liveOut'); if (!out) return;
   const M = liveModel(), r0 = M.rows[0], before = $('#res')._before, p0 = M.pred[0], bd = breakdown(r0.tgt, p0);
   $('#swP').style.background = lab2rgb(...p0); $('#swPt').textContent = `L ${nf(p0[0], 1)} · a ${nf(p0[1], 1)} · b ${nf(p0[2], 1)}`;
-  const kp = `<span>Будет после добавки</span><b class="zt-${zone(M.sc)}">ΔE00 ${nf(M.sc)}</b>${zbadge(M.sc)}<em>${M.sc < before ? 'лучше на ' + nf(before - M.sc, 2) : M.sc > before ? 'хуже на ' + nf(M.sc - before, 2) : 'без изменений'} · проверить на пробе</em>`;
+  const kp = `<span>Будет после добавки</span><b class="zt-${zone(M.sc)}">ΔE00 ${nf(M.sc)}</b>${zbadge(M.sc)}<em>${M.sc < before ? 'лучше на ' + nf(before - M.sc, 2) : M.sc > before ? 'хуже на ' + nf(M.sc - before, 2) : 'без изменений'}${S.tgt.on ? ' · до вашей цели ΔE00 ' + nf(M.scT) : ''} · проверить на пробе</em>`;
   $('#kpP').innerHTML = kp;
   if (M.G.on && $('#kpG')) { const d = M.gp - M.G.gt; $('#kpG').innerHTML = `<span>Блеск после добавки</span><b class="zt-${gzone(d)}">${nf(M.gp, 1)} GU</b>${gbadge(d)}<em>${d > S.gtol ? 'выше цели на ' + nf(d, 1) + ': нужна матирующая добавка' : d < -S.gtol ? 'ниже цели на ' + nf(-d, 1) + ': дозу матирующей добавки лучше снизить' : 'в допуске по блеску'}</em>`; }
   const w = [];
@@ -296,7 +299,7 @@ function updateLive() {
   const tab = M.lines.length ? `<div class="xw"><table class="tab"><thead><tr><th>Пигмент</th><th>% к массе</th><th>На пробу</th><th>На замес</th><th>К рецептуре</th></tr></thead><tbody>${M.lines.map((l) => { const c = colors().find((q) => q.id === l.id), cont = S.content[l.id], sg = l.p >= 0 ? '+' : '−'; return `<tr><td><i class="dot" style="background:${c.c}"></i>${esc(c.n)}</td><td>${sg}${fmtP(Math.abs(l.p))} %</td><td>${sg}${nf(Math.round(((S.sampleKg * 1000 * Math.abs(l.p)) / 100) / S.resS) * S.resS, S.resS < 1 ? 2 : 0)} г</td><td>${sg}${massStr((S.batchKg * l.p) / 100)}</td><td>${cont > 0 ? sg + nf(Math.abs(l.p) / cont * 100, 1) + ' %' : '<span class="small">% в рецепте не указан</span>'}</td></tr>`; }).join('')}</tbody></table></div><p class="small">Всего ${nf(M.total, 3)} % к массе, стоимость ${nf(M.cost, 0)} ₽.</p>` : '';
   out.innerHTML = `<div class="bdw">После добавок относительно эталона: ${[Math.abs(bd.dL) < 0.15 ? '' : `${bd.dL > 0 ? 'светлее' : 'темнее'} на ${nf(Math.abs(bd.dL), 1)} L*`, Math.abs(bd.dC) < 0.15 ? '' : `${bd.dC > 0 ? 'насыщеннее' : 'тусклее'} на ${nf(Math.abs(bd.dC), 1)} C*`, Math.abs(bd.dH) < 0.15 ? '' : `оттенок смещён на ${nf(Math.abs(bd.dH), 1)} H*`].filter(Boolean).join(', ') || 'различий нет'}.</div>${w.map((x) => `<div class="warn">${x}</div>`).join('')}${tab}
    ${glossBar(M)}${recipeAfter(M)}
-   <div class="pbar"><b>Карта цвета и масштаб</b><span class="seg"><button type="button" data-pz="out" aria-label="Отдалить">−</button><button type="button" data-pz="in" aria-label="Приблизить">+</button><button type="button" data-pz="fit">По точкам</button><button type="button" data-pz="2">±2</button><button type="button" data-pz="5">±5</button></span></div><div id="plotHost" class="plotw"></div><p class="small" id="plotNote"></p>
+   <div class="pbar"><b>Карта цвета и масштаб</b><span class="seg"><button type="button" data-pz="out" aria-label="Отдалить">−</button><button type="button" data-pz="in" aria-label="Приблизить">+</button><button type="button" data-pz="fit">По точкам</button><button type="button" data-pz="2">±2</button><button type="button" data-pz="5">±5</button></span></div><div class="seg" style="margin:4px 0 6px"><button type="button" data-tpick="1" aria-pressed="${S.tgt.pick}">Указать цель на карте</button><button type="button" data-tclr="1">Цель = эталон</button></div><div id="plotHost" class="plotw"></div><p class="small" id="plotNote"></p>
    <div id="doseC"></div>
    <div class="act"><button class="btn" id="planStep" type="button">Применить мой рецепт как шаг и ввести новый замер</button><button class="btn ghost" id="copy" type="button">Скопировать</button><button class="btn ghost" id="share" type="button">Ссылка на расчёт</button></div><p class="small">Расчёт ориентировочный. Окончательное решение и массы определяет технолог по результатам пробной добавки.</p>`;
   $('#res')._text = `Коррекция цвета · ${S.meta.color} ${S.meta.batch}\nОтклонение: ΔE00 ${nf(before)}\n` + M.lines.map((l) => `- ${colors().find((x) => x.id === l.id).n}: ${l.p >= 0 ? '+' : '−'}${fmtP(Math.abs(l.p))} % (${massStr((S.batchKg * l.p) / 100)})`).join('\n') + `\nПрогноз: ΔE00 ${nf(M.sc)} (${ZL[zone(M.sc)]})` + (M.G.on ? `\nБлеск: ${nf(M.G.g0, 1)} → ${nf(M.gp, 1)} GU (цель ${nf(M.G.gt, 1)} ± ${num(S.gtol)})` : '');
@@ -317,7 +320,7 @@ function contour(level, tgt) {
 }
 function lRadius(level, tgt) { const f = (dL) => ddE({ tgt }, [tgt[0] + dL, tgt[1], tgt[2]]); let lo = 0, hi = 90; for (let k = 0; k < 28; k++) { const m = (lo + hi) / 2; if (f(m) > level) hi = m; else lo = m; } return lo; }
 function fitView(M) {
-  const t = M.rows[0].tgt, pts = [[0, 0], [M.rows[0].cur[1] - t[1], M.rows[0].cur[2] - t[2]], [M.pred[0][1] - t[1], M.pred[0][2] - t[2]]];
+  const t = M.rows[0].std || M.rows[0].tgt, pts = [[0, 0], [M.rows[0].cur[1] - t[1], M.rows[0].cur[2] - t[2]], [M.pred[0][1] - t[1], M.pred[0][2] - t[2]]]; if (S.tgt.on) pts.push([S.tgt.d[1], S.tgt.d[2]]);
   let x = M.rows[0].cur.slice(1); M.lines.forEach((l) => { const s = sens(l.id), f = eff(l.p * 10); x = [x[0] + s[1] * f, x[1] + s[2] * f]; pts.push([x[0] - t[1], x[1] - t[2]]); });
   const r = contour(S.tol * S.riskK, t), ry = Math.max(...r.map((p) => Math.hypot(p[0], p[1])));
   const ex = Math.max(...pts.map((p) => Math.abs(p[0])), ry * 0.6) * 1.3 + 0.2, ey = Math.max(...pts.map((p) => Math.abs(p[1])), ry * 0.6) * 1.3 + 0.2;
@@ -333,41 +336,44 @@ function setupPlot() {
   const toU = (e) => { const r = host.getBoundingClientRect(), sx = Z.W / r.width; return { u: (e.clientX - r.left) * sx, v: (e.clientY - r.top) * sx }; };
   const zoomAt = (u, v, f) => { const V = S.view, ca = V.cx + (u - (Z.x0 + Z.x1) / 2) / V.k, cb = V.cy - (v - (Z.y0 + Z.y1) / 2) / V.k; V.k = Math.max(2, Math.min(800, V.k * f)); V.cx = ca - (u - (Z.x0 + Z.x1) / 2) / V.k; V.cy = cb + (v - (Z.y0 + Z.y1) / 2) / V.k; V.auto = false; drawPlot(); };
   host.addEventListener('wheel', (e) => { e.preventDefault(); const p = toU(e); zoomAt(p.u, p.v, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
-  host.addEventListener('pointerdown', (e) => { host.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); host._last = null; });
+  const pick = (e) => { const p = toU(e), V = S.view; if (p.u >= Z.x0 - 2 && p.u <= Z.x1 + 2 && p.v >= Z.y0 - 2 && p.v <= Z.y1 + 2) { S.tgt.d[1] = Math.max(-60, Math.min(60, V.cx + (p.u - (Z.x0 + Z.x1) / 2) / V.k)); S.tgt.d[2] = Math.max(-60, Math.min(60, V.cy - (p.v - (Z.y0 + Z.y1) / 2) / V.k)); S.tgt.on = true; return true; } if (p.u < Z.x0 - 6 && p.v >= Z.y0 - 4 && p.v <= Z.y1 + 4 && S.Lr) { S.tgt.d[0] = Math.max(-60, Math.min(60, (((Z.y0 + Z.y1) / 2 - p.v) / ((Z.y1 - Z.y0) / 2)) * S.Lr)); S.tgt.on = true; return true; } return false; };
+  host.addEventListener('pointerdown', (e) => { host.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); host._last = null; if (S.tgt.pick && pts.size === 1 && pick(e)) { host._picking = true; drawPlot(); } });
   host.addEventListener('pointermove', (e) => {
     if (!pts.has(e.pointerId)) return; const prev = pts.get(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const r = host.getBoundingClientRect(), sx = Z.W / r.width, V = S.view;
+    if (host._picking && pts.size === 1) { pick(e); drawPlot(); return; }
     if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); if (host._d) { const p = toU({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }); zoomAt(p.u, p.v, d / host._d); } host._d = d; }
     else { V.cx -= ((e.clientX - prev.x) * sx) / V.k; V.cy += ((e.clientY - prev.y) * sx) / V.k; V.auto = false; drawPlot(); }
   });
-  const up = (e) => { pts.delete(e.pointerId); host._d = 0; }; host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
+  const up = (e) => { pts.delete(e.pointerId); host._d = 0; if (host._picking) { host._picking = false; S.keepView = true; result(); } }; host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
 }
 function drawPlot() {
   const host = $('#plotHost'), M = S.model; if (!host || !M) return;
-  const V = S.view, t = M.rows[0].tgt, cur = M.rows[0].cur, pr = M.pred[0], X = (da) => (Z.x0 + Z.x1) / 2 + (da - V.cx) * V.k, Y = (db) => (Z.y0 + Z.y1) / 2 - (db - V.cy) * V.k;
+  const V = S.view, t = M.rows[0].std || M.rows[0].tgt, cur = M.rows[0].cur, pr = M.pred[0], X = (da) => (Z.x0 + Z.x1) / 2 + (da - V.cx) * V.k, Y = (db) => (Z.y0 + Z.y1) / 2 - (db - V.cy) * V.k;
   const step = NICE.find((n) => n * V.k >= 44) || 50, a0 = V.cx - (Z.x1 - Z.x0) / 2 / V.k, a1 = V.cx + (Z.x1 - Z.x0) / 2 / V.k, b0 = V.cy - (Z.y1 - Z.y0) / 2 / V.k, b1 = V.cy + (Z.y1 - Z.y0) / 2 / V.k;
   const poly = (pts) => pts.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('') + 'Z';
   const g = [], gt = [];
   for (let a = Math.ceil(a0 / step) * step; a <= a1; a += step) { g.push(`<line x1="${X(a)}" x2="${X(a)}" y1="${Z.y0}" y2="${Z.y1}" stroke="#fff" stroke-opacity="${Math.abs(a) < 1e-9 ? 0.45 : 0.1}"/>`); gt.push(`<text x="${X(a)}" y="${Z.y1 + 14}" font-size="10" text-anchor="middle" fill="#fff" fill-opacity=".8">${nf(a, step < 1 ? 2 : 0)}</text>`); }
   for (let b = Math.ceil(b0 / step) * step; b <= b1; b += step) { g.push(`<line y1="${Y(b)}" y2="${Y(b)}" x1="${Z.x0}" x2="${Z.x1}" stroke="#fff" stroke-opacity="${Math.abs(b) < 1e-9 ? 0.45 : 0.1}"/>`); gt.push(`<text x="${Z.x0 - 6}" y="${Y(b) + 3}" font-size="10" text-anchor="end" fill="#fff" fill-opacity=".8">${nf(b, step < 1 ? 2 : 0)}</text>`); }
   const inner = contour(S.tol, t), outer = contour(S.tol * S.riskK, t);
+  const tg = S.tgt.on ? `<g><circle cx="${X(S.tgt.d[1])}" cy="${Y(S.tgt.d[2])}" r="9" fill="none" stroke="#8fbcff" stroke-width="2"/><path d="M${X(S.tgt.d[1]) - 14},${Y(S.tgt.d[2])} h28 M${X(S.tgt.d[1])},${Y(S.tgt.d[2]) - 14} v28" stroke="#8fbcff" stroke-width="2"/></g>` : '';
   const pc = [[0, 0, 'эталон', '#46d391', 'e'], [cur[1] - t[1], cur[2] - t[2], 'сейчас', '#ff7a70', 'c'], [pr[1] - t[1], pr[2] - t[2], 'прогноз', '#f6c453', 'p']];
   const sp = pc.map((p) => ({ ...p, sx: X(p[0]), sy: Y(p[1]) })).sort((u, v) => u.sy - v.sy); for (let i = 1; i < sp.length; i++) if (Math.abs(sp[i].sy - sp[i - 1].sy) < 14 && Math.abs(sp[i].sx - sp[i - 1].sx) < 70) sp[i].sy = sp[i - 1].sy + 14;
   let ax = cur[1], ay = cur[2]; const arrows = M.lines.map((l) => { const s = sens(l.id), f = eff(l.p * 10), nx = ax + s[1] * f, ny = ay + s[2] * f, c = colors().find((q) => q.id === l.id).c, a = `<line x1="${X(ax - t[1])}" y1="${Y(ay - t[2])}" x2="${X(nx - t[1])}" y2="${Y(ny - t[2])}" stroke="${c === '#f4f5f6' ? '#cfd6dd' : c}" stroke-width="3" stroke-linecap="round"/>`; ax = nx; ay = ny; return a; }).join('');
   // шкала L*
-  const Lg = lRadius(S.tol, t), Ly = lRadius(S.tol * S.riskK, t), dLc = cur[0] - t[0], dLp = pr[0] - t[0], Lr = Math.max(Ly * 1.6, Math.abs(dLc) * 1.3, Math.abs(dLp) * 1.3, 1.5), LY = (d) => (Z.y0 + Z.y1) / 2 - (d / Lr) * ((Z.y1 - Z.y0) / 2), Lstep = NICE.find((n) => (n / Lr) * ((Z.y1 - Z.y0) / 2) >= 28) || 50;
+  const Lg = lRadius(S.tol, t), Ly = lRadius(S.tol * S.riskK, t), dLc = cur[0] - t[0], dLp = pr[0] - t[0], Lr = Math.max(Ly * 1.6, Math.abs(dLc) * 1.3, Math.abs(dLp) * 1.3, S.tgt.on ? Math.abs(S.tgt.d[0]) * 1.3 : 0, 1.5), _lr = (S.Lr = Lr), LY = (d) => (Z.y0 + Z.y1) / 2 - (d / Lr) * ((Z.y1 - Z.y0) / 2), Lstep = NICE.find((n) => (n / Lr) * ((Z.y1 - Z.y0) / 2) >= 28) || 50;
   const band = (d0, d1, col, op) => `<rect x="${Z.lx - 7}" y="${LY(d1)}" width="14" height="${Math.max(0, LY(d0) - LY(d1))}" fill="${col}" fill-opacity="${op}"/>`;
   const Lticks = []; for (let v = -Math.floor(Lr / Lstep) * Lstep; v <= Lr; v += Lstep) Lticks.push(`<line x1="${Z.lx + 7}" x2="${Z.lx + 12}" y1="${LY(v)}" y2="${LY(v)}" stroke="#fff" stroke-opacity=".5"/><text x="${Z.lx + 15}" y="${LY(v) + 3}" font-size="9.5" fill="#fff" fill-opacity=".75">${nf(v, Lstep < 1 ? 1 : 0)}</text>`);
   const Lmark = (d, col, lab) => `<path d="M${Z.lx - 9},${LY(d)} l-8,-5 v10z" fill="${col}"/><text x="${Z.lx - 20}" y="${LY(d) + 3}" font-size="9.5" text-anchor="end" fill="${col}">${lab}</text>`;
-  host.innerHTML = `<svg viewBox="0 0 ${Z.W} ${Z.H}" role="img" aria-label="Карта цвета с зонами допуска, масштабом и прогнозом" style="touch-action:none;cursor:grab"><defs><clipPath id="pc"><rect x="${Z.x0}" y="${Z.y0}" width="${Z.x1 - Z.x0}" height="${Z.y1 - Z.y0}"/></clipPath></defs><rect width="${Z.W}" height="${Z.H}" rx="14" fill="#10202c"/>
-   <g clip-path="url(#pc)"><rect x="${Z.x0}" y="${Z.y0}" width="${Z.x1 - Z.x0}" height="${Z.y1 - Z.y0}" fill="#ff7a70" fill-opacity=".10"/><path d="${poly(outer)}" fill="#f6c453" fill-opacity=".22" stroke="#f6c453" stroke-width="1.5"/><path d="${poly(inner)}" fill="#46d391" fill-opacity=".28" stroke="#46d391" stroke-width="1.5"/>${g.join('')}${arrows}
+  host.innerHTML = `<svg viewBox="0 0 ${Z.W} ${Z.H}" role="img" aria-label="Карта цвета с зонами допуска, масштабом и прогнозом" style="touch-action:none;cursor:${S.tgt.pick ? 'crosshair' : 'grab'}"><defs><clipPath id="pc"><rect x="${Z.x0}" y="${Z.y0}" width="${Z.x1 - Z.x0}" height="${Z.y1 - Z.y0}"/></clipPath></defs><rect width="${Z.W}" height="${Z.H}" rx="14" fill="#10202c"/>
+   <g clip-path="url(#pc)"><rect x="${Z.x0}" y="${Z.y0}" width="${Z.x1 - Z.x0}" height="${Z.y1 - Z.y0}" fill="#ff7a70" fill-opacity=".10"/><path d="${poly(outer)}" fill="#f6c453" fill-opacity=".22" stroke="#f6c453" stroke-width="1.5"/><path d="${poly(inner)}" fill="#46d391" fill-opacity=".28" stroke="#46d391" stroke-width="1.5"/>${g.join('')}${arrows}${tg}
    ${pc.map((p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="${p[4] === 'e' ? 6 : 5.5}" fill="${p[3]}" stroke="#10202c" stroke-width="2"/>`).join('')}</g>
    ${sp.map((p) => `<text x="${p.sx + 10 > Z.x1 - 50 ? p.sx - 10 : p.sx + 10}" y="${p.sy - 8}" font-size="11" font-weight="700" text-anchor="${p.sx + 10 > Z.x1 - 50 ? 'end' : 'start'}" fill="${p[3]}" stroke="#10202c" stroke-width="3" paint-order="stroke">${p[2]}</text>`).join('')}
    ${gt.join('')}<rect x="${Z.x0}" y="${Z.y0}" width="${Z.x1 - Z.x0}" height="${Z.y1 - Z.y0}" fill="none" stroke="#fff" stroke-opacity=".3"/>
    <text x="${Z.x1}" y="${Z.y1 + 30}" font-size="10" text-anchor="end" fill="#fff" fill-opacity=".75">Δa* (красный →)</text><text x="${Z.x1}" y="${Z.y0 - 8}" font-size="10" text-anchor="end" fill="#fff" fill-opacity=".75">Δb* (жёлтый ↑)</text>
-   <rect x="${Z.lx - 7}" y="${Z.y0}" width="14" height="${Z.y1 - Z.y0}" fill="#ff7a70" fill-opacity=".14"/>${band(-Ly, Ly, '#f6c453', 0.3)}${band(-Lg, Lg, '#46d391', 0.45)}<text x="${Z.lx}" y="${Z.y0 - 8}" font-size="10" text-anchor="middle" fill="#fff" fill-opacity=".75">ΔL*</text>${Lticks.join('')}${Lmark(0, '#46d391', '0')}${Math.abs(dLc) > 1e-6 ? Lmark(dLc, '#ff7a70', 'сейчас') : ''}${Lmark(dLp, '#f6c453', 'прогноз')}
+   <rect x="${Z.lx - 7}" y="${Z.y0}" width="14" height="${Z.y1 - Z.y0}" fill="#ff7a70" fill-opacity=".14"/>${band(-Ly, Ly, '#f6c453', 0.3)}${band(-Lg, Lg, '#46d391', 0.45)}<text x="${Z.lx}" y="${Z.y0 - 8}" font-size="10" text-anchor="middle" fill="#fff" fill-opacity=".75">ΔL*</text>${Lticks.join('')}${Lmark(0, '#46d391', '0')}${Math.abs(dLc) > 1e-6 ? Lmark(dLc, '#ff7a70', 'сейчас') : ''}${Lmark(dLp, '#f6c453', 'прогноз')}${S.tgt.on ? Lmark(S.tgt.d[0], '#8fbcff', 'цель') : ''}
    <g transform="translate(${Z.x0 + 8} ${Z.y1 - 14})"><line x1="0" x2="${step * V.k}" y1="0" y2="0" stroke="#fff" stroke-width="2"/><path d="M0 -4v8M${step * V.k} -4v8" stroke="#fff" stroke-width="2"/><text x="${step * V.k + 6}" y="3.5" font-size="10.5" font-weight="700" fill="#fff">${nf(step, step < 1 ? 2 : 0)} ед. Lab</text></g></svg>`;
-  $('#plotNote').innerHTML = `Масштаб: одна сетка = ${nf(step, step < 1 ? 2 : 0)} ед. a*/b*. Приближайте колесом мыши, щипком или кнопками, двигайте перетаскиванием. Зоны: зелёная в допуске (ΔE ≤ ${num(S.tol)}), жёлтая риск (до ${nf(S.tol * S.riskK, 2)}), красная вне допуска. Эллипсы построены по выбранной формуле ΔE при L* эталона, слева шкала ΔL*.`; relabel($('#plotNote'));
+  $('#plotNote').innerHTML = (S.tgt.pick ? '<b>Режим цели:</b> нажмите или проведите пальцем (мышью) по карте или по шкале ΔL* слева, и точка станет целью расчёта; после отпускания добавки пересчитаются. Приближать можно кнопками или щипком. ' : '') + `Масштаб: одна сетка = ${nf(step, step < 1 ? 2 : 0)} ед. a*/b*. Приближайте колесом мыши, щипком или кнопками, двигайте перетаскиванием. Зоны: зелёная в допуске (ΔE ≤ ${num(S.tol)}), жёлтая риск (до ${nf(S.tol * S.riskK, 2)}), красная вне допуска. Эллипсы построены по выбранной формуле ΔE при L* эталона, слева шкала ΔL*.`; relabel($('#plotNote'));
 }
 function robust(M) {
   const f = (m) => { const pr = predict(M.rows, M.ids, M.xs.map((x) => x * m)); return wmean(M.rows, (r, k) => ddE(r, pr[k])); }, lo = f(0.95), hi = f(1.05), mx = Math.max(lo, hi), z = zone(mx);
@@ -447,6 +453,30 @@ function renderProto() {
 }
 
 
+
+/* ---------- подсказки по отклонению и проверка готовности ---------- */
+function hintBox(r0) {
+  const t = r0.std || r0.tgt, c = r0.cur, dL = c[0] - t[0], da = c[1] - t[1], db = c[2] - t[2], T = 0.3, out = [];
+  if (dL < -T) out.push(`Темнее эталона на ${nf(-dL, 1)} L*: осветлить можно только белым пигментом (TiO₂). Цветные и чёрные пигменты, как правило, ещё затемняют.`);
+  if (dL > T) out.push(`Светлее эталона на ${nf(dL, 1)} L*: затемнить можно сажей или тёмным пигментом. Цветные пигменты тоже обычно немного снижают светлоту.`);
+  if (da > T) out.push(`Краснее эталона на ${nf(da, 1)} a*: цвет нужно сдвинуть к зелёному (зелёные пигменты: оксид хрома, фталоцианин зелёный).`);
+  if (da < -T) out.push(`Зеленее эталона на ${nf(-da, 1)} a*: цвет нужно сдвинуть к красному (красные пигменты).`);
+  if (db > T) out.push(`Жёлтее эталона на ${nf(db, 1)} b*: цвет нужно сдвинуть к синему (ультрамарин, фталоцианин синий).`);
+  if (db < -T) out.push(`Синее эталона на ${nf(-db, 1)} b*: цвет нужно сдвинуть к жёлтому (жёлтые пигменты).`);
+  if (!out.length) return '';
+  return `<div class="hintb"><b>Что подсказывает отклонение</b> <span class="small">(направление, а не доза; дозу считает расчёт)</span><ul>${out.map((x) => `<li>${x}</li>`).join('')}</ul><p class="small" style="margin:4px 0 0">Каждая добавка сдвигает сразу несколько осей, поэтому расчёт подбирает сочетание пигментов, а не один.</p></div>`;
+}
+function readyBox(rows, before) {
+  const f = [], I = inst(), sp = (k) => { const m = meanL(S.series[k]), v = S.series[k].filter((r) => r.every(Number.isFinite)); return v.length > 1 ? Math.max(...v.map((r) => de94(m, r))) : 0; };
+  if (before > S.tol * 3) f.push(`Отклонение большое (ΔE00 ${nf(before)}): корректировку лучше делать в два шага и перемерять после каждого.`);
+  if (S.series.on && I.angles === 1 && (sp('smp') > 0.5 || sp('std') > 0.5)) f.push('Большой разброс между замерами серии: проверьте панель и перемерьте.');
+  const ge = pf(S.gl.std), gs = pf(S.gl.smp); if (Number.isFinite(ge) && Number.isFinite(gs) && Math.abs(ge - gs) > 5) f.push(`Блеск образца и эталона отличается на ${nf(Math.abs(ge - gs), 1)} GU: цвет сравнивается неточно, выровняйте блеск.`);
+  if (before > 0 && before < (I.editable ? S.myNoise : I.noise)) f.push('Отклонение не превышает повторяемости прибора: корректировка может быть не нужна.');
+  return `<div class="rdyb ${f.length ? 'bad' : 'ok'}"><b>Проверка перед добавкой:</b> ${f.length ? `<ul>${f.map((x) => `<li>${x}</li>`).join('')}</ul>` : 'данные выглядят согласованно. Всё равно проверьте расчёт на малой пробе.'}</div>`;
+}
+const CHK = store.get(K1 + '-chk', {});
+function initChecklist() { const sum = () => { const n = document.querySelectorAll('[data-chk]:checked').length, t = document.querySelectorAll('[data-chk]').length, o = $('#chkSum'); if (o) o.textContent = `Выполнено ${n} из ${t}`; }; document.querySelectorAll('[data-chk]').forEach((el) => { if (el._b) return; el._b = 1; el.checked = !!CHK[el.dataset.chk]; el.addEventListener('change', () => { CHK[el.dataset.chk] = el.checked; store.set(K1 + '-chk', CHK); sum(); }); }); sum(); }
+
 /* ---------- сценарии корректировок: сравнение и калибровка по истории ---------- */
 const ALIAS0 = { u: ['ultram', 'ультрам', 'p.b.29', 'pb29'], g: ['chromoxid', 'chrom oxid', 'chromoxide', 'cr2o3', 'хромокс', 'оксид хрома', 'p.g.17', 'pg17'], w: ['tio2', 'титан', 'p.w.6'], k: ['сажа', 'carbon', 'p.bk.7'], r: ['fe красн', 'железа красн', 'p.r.101'], y: ['fe жёлт', 'fe желт', 'железа жёлт', 'железа желт', 'p.y.42'], by: ['p.y.184', 'bivo4', 'ванадат'], b: ['p.b.15', 'фталоцианин син', 'phthalo blue'], pg: ['p.g.7', 'фталоцианин зел'], dpp: ['p.r.254', 'dpp'], qv: ['p.v.19', 'хинакридон'], mw: ['воск', 'wax'], ms: ['кремнезём', 'кремнезем', 'silica', 'матирующ'], mt: ['текстур'] };
 function resolveName(t) {
@@ -475,9 +505,9 @@ function scenEval() {
     const eff0 = st.mode === 'seq' ? (() => { Object.entries(add).forEach(([id, p]) => (cum[id] = (cum[id] || 0) + p)); return { ...cum }; })() : add;
     const lines = Object.entries(eff0).map(([id, p]) => ({ id, p })).filter((l) => Math.abs(l.p) > 0);
     const ids = lines.map((l) => l.id), pred = ids.length ? predict(rows, ids, lines.map((l) => l.p * 10)) : rows.map((q) => q.cur.slice());
-    const sc = wmean(rows, (q, k) => ddE(q, pred[k])), tot = lines.reduce((a, l) => a + Math.abs(l.p), 0), cost = lines.reduce((a, l) => a + ((S.batchKg * Math.abs(l.p)) / 100) * price(l.id), 0), gp = G.on ? glossPred(G.g0, lines) : NaN;
+    const sc = wmean(rows, (q, k) => ddS(q, pred[k])), tot = lines.reduce((a, l) => a + Math.abs(l.p), 0), cost = lines.reduce((a, l) => a + ((S.batchKg * Math.abs(l.p)) / 100) * price(l.id), 0), gp = G.on ? glossPred(G.g0, lines) : NaN;
     const meas = r.m.map(pf), hasM = meas.every(Number.isFinite), gm = pf(r.g);
-    const mDE = hasM ? ddE(rows[0], meas) : NaN, err = hasM ? ddE({ tgt: pred[0] }, meas) : NaN;
+    const mDE = hasM ? ddS(rows[0], meas) : NaN, err = hasM ? ddE({ tgt: pred[0] }, meas) : NaN;
     res.push({ pr, lines, pred: pred[0], sc, tot, cost, gp, hasM, meas, mDE, err, gm, step: pr.items });
   });
   return { res, rows, G };
@@ -553,7 +583,7 @@ function blendOut() {
 
 /* ---------- события ---------- */
 const saveScen = () => store.set(K1 + '-scen', S.scen);
-const reflow = () => { syncSeries(); renderStatic(); result(); renderHist(); renderSteps(); renderScen(); renderBlend(); relabel(); };
+const reflow = () => { syncSeries(); renderStatic(); result(); renderHist(); renderSteps(); renderScen(); renderBlend(); relabel(); initChecklist(); };
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
   if (d.inst) { S.inst = d.inst; persist(); reflow(); } else if (d.mode) { S.mode = d.mode; reflow(); } else if (d.bt) { S.bt = d.bt; reflow(); }
@@ -574,6 +604,8 @@ document.addEventListener('click', (e) => {
   else if (t.id === 'stdSave') { const n = $('#stdName').value.trim() || 'Эталон ' + (S.stds.length + 1); S.stds.push({ n, lab: S.std[0].slice(), gl: S.gl.std }); persist(); reflow(); }
   else if (t.id === 'stdDel') { const i = $('#stdSel')?.value; if (i !== '' && S.stds[+i]) { S.stds.splice(+i, 1); persist(); reflow(); } }
   else if (t.id === 'pasteGo') { const r = parsePaste($('#pasteTx').value); if (!r.found) { $('#pasteMsg').textContent = 'Не удалось найти значения. Нужны строки вида «L* 43,47 42,62».'; return; } if (r.std.every(Number.isFinite)) S.std = [0, 1, 2].map(() => r.std.slice()); if (r.smp.every(Number.isFinite)) S.smp = [0, 1, 2].map(() => r.smp.slice()); if (r.gl) S.gl.smp = r.gl; S.mode = 'pair'; S.series.on = false; reflow(); }
+  else if (d.tpick) { S.tgt.pick = !S.tgt.pick; const sv = $('#plotHost svg'); if (sv) sv.style.cursor = S.tgt.pick ? 'crosshair' : 'grab'; drawPlot(); }
+  else if (d.tclr) { S.tgt.on = false; S.tgt.d = [0, 0, 0]; S.keepView = true; result(); }
   else if (d.met) { S.metric = d.met; persist(); reflow(); } else if (d.rk) { S.riskK = +d.rk; persist(); reflow(); }
   else if (d.punit) { const ps = Object.fromEntries(Object.entries(S.plan.v).map(([id, v]) => [id, toP(pf(v) || 0, id)])); S.plan.unit = d.punit; Object.keys(ps).forEach((id) => (S.plan.v[id] = unitP(ps[id], id))); renderLiveIn(); updateLive(); }
   else if (t.id === 'planFill') { S.dirty = false; result(); } else if (t.id === 'planClear') { S.plan.v = {}; S.dirty = true; renderLiveIn(); updateLive(); }
